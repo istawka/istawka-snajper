@@ -48,13 +48,109 @@ def save_seen(seen_list):
     SEEN_FILE.write_text(json.dumps(seen_list[-1500:]), encoding="utf-8")
 
 
+def parse_prerendered_ads(html):
+    marker = "window.__PRERENDERED_STATE__"
+    idx = html.find(marker)
+    if idx == -1:
+        return None
+    eq = html.find("=", idx)
+    if eq == -1:
+        return None
+    pos = eq + 1
+    while pos < len(html) and html[pos] in " \t\r\n":
+        pos += 1
+    raw_val, _ = json.JSONDecoder().raw_decode(html, pos)
+    state = json.loads(raw_val) if isinstance(raw_val, str) else raw_val
+    if not isinstance(state, dict):
+        return None
+    return (((state.get("listing") or {}).get("listing") or {}).get("ads")) or []
+
+
+def fetch_offers(session, rule):
+    api_err = ""
+    try:
+        r = cffi_requests.get(
+            "https://www.olx.pl/api/v1/offers/",
+            params={
+                "offset": 0,
+                "limit": 40,
+                "query": rule["query"],
+                "sort_by": "created_at:desc",
+            },
+            headers={
+                "Accept": "application/json",
+                "Accept-Language": "pl-PL,pl;q=0.9",
+            },
+            impersonate="chrome",
+            timeout=20,
+        )
+        if r.status_code == 200:
+            return r.json().get("data") or [], None
+        api_err = f"API {r.status_code}"
+    except Exception as e:
+        api_err = f"API err: {str(e)[:40]}"
+
+    slug = rule["query"].strip().lower().replace(" ", "-")
+    web_url = f"https://www.olx.pl/elektronika/telefony/q-{slug}/?search%5Border%5D=created_at:desc"
+    try:
+        r2 = session.get(web_url, timeout=20)
+        if r2.status_code == 200:
+            ads = parse_prerendered_ads(r2.text)
+            if ads is not None:
+                return ads, None
+            return [], f"{rule['name']}: {api_err} | WWW 200 (brak JSON)"
+        return [], f"{rule['name']}: {api_err} | WWW {r2.status_code}"
+    except Exception as e:
+        return [], f"{rule['name']}: {api_err} | WWW err: {str(e)[:40]}"
+
+
 def get_price(offer):
     for p in offer.get("params") or []:
-        if p.get("key") == "price":
+        if isinstance(p, dict) and p.get("key") == "price":
             val = p.get("value") or {}
             if isinstance(val, dict) and val.get("value") is not None:
                 return float(val["value"]), val.get("label", f"{val['value']} zł"), bool(val.get("negotiable"))
+    pr = offer.get("price")
+    if isinstance(pr, dict):
+        reg = pr.get("regularPrice") or pr
+        val = reg.get("value")
+        if val is not None:
+            label = pr.get("displayValue") or f"{int(val)} zł"
+            neg = bool(reg.get("negotiable") or pr.get("negotiable"))
+            return float(val), label, neg
     return None, "", False
+
+
+def get_city(offer):
+    loc = offer.get("location") or {}
+    if isinstance(loc, dict):
+        if loc.get("cityName"):
+            return str(loc["cityName"])
+        city = loc.get("city")
+        if isinstance(city, dict) and city.get("name"):
+            return str(city["name"])
+    return "Nieznane"
+
+
+def has_delivery(offer):
+    if offer.get("isDeliveryEnabled"):
+        return True
+    deliv = offer.get("delivery") or {}
+    if isinstance(deliv, dict):
+        return bool((deliv.get("rock") or {}).get("active", False))
+    return False
+
+
+def get_thumb(offer):
+    photos = offer.get("photos") or []
+    if not photos:
+        return None
+    first = photos[0]
+    if isinstance(first, str):
+        return first.replace("{width}x{height}", "600x600")
+    if isinstance(first, dict) and first.get("link"):
+        return first["link"].replace("{width}x{height}", "600x600")
+    return None
 
 
 def send_discord(payload):
@@ -68,46 +164,20 @@ def main():
     first_run = len(seen_list) == 0
     seen_set = set(seen_list)
     new_ids = []
+    scanned_total = 0
     sent_count = 0
     errors = []
 
     session = cffi_requests.Session(impersonate="chrome")
-    headers = {
-        "Accept": "application/json, text/plain, */*",
-        "Accept-Language": "pl-PL,pl;q=0.9,en;q=0.8",
-        "Referer": "https://www.olx.pl/",
-    }
-
-    home_status = "err"
-    try:
-        home_resp = session.get("https://www.olx.pl/elektronika/telefony/", timeout=20)
-        home_status = str(home_resp.status_code)
-        time.sleep(1.5)
-    except Exception as e:
-        home_status = str(e)[:40]
 
     for rule in SEARCHES:
-        params = {
-            "offset": 0,
-            "limit": 40,
-            "category_id": 1518,
-            "query": rule["query"],
-            "sort_by": "created_at:desc",
-        }
-        try:
-            resp = session.get(
-                "https://www.olx.pl/api/v1/offers/",
-                params=params,
-                headers=headers,
-                timeout=20,
-            )
-            if resp.status_code != 200:
-                errors.append(f"{rule['name']}: HTTP {resp.status_code}")
-                continue
-            offers = resp.json().get("data") or []
-        except Exception as e:
-            errors.append(f"{rule['name']}: {e}")
+        offers, err = fetch_offers(session, rule)
+        time.sleep(1.0)
+        if err:
+            errors.append(err)
             continue
+
+        scanned_total += len(offers)
 
         for offer in offers:
             oid = str(offer.get("id", ""))
@@ -126,7 +196,7 @@ def main():
             seen_set.add(oid)
             new_ids.append(oid)
 
-            if offer.get("business"):
+            if offer.get("business") or offer.get("isBusiness"):
                 continue
             if any(w in title_l for w in TITLE_BLACKLIST):
                 continue
@@ -137,8 +207,8 @@ def main():
             if price is None or not (rule["min_price"] <= price <= rule["max_price"]):
                 continue
 
-            city = ((offer.get("location") or {}).get("city") or {}).get("name") or "Nieznane"
-            delivery = ((offer.get("delivery") or {}).get("rock") or {}).get("active", False)
+            city = get_city(offer)
+            delivery = has_delivery(offer)
 
             if first_run and sent_count >= 3:
                 continue
@@ -147,12 +217,14 @@ def main():
             badge = "📍 BLISKO (Odbiór!)" if is_nearby else ("📦 Przesyłka OLX" if delivery else "⚠️ Brak Przesyłki OLX")
             neg_txt = " (do negocjacji)" if negotiable else ""
 
-            photos = offer.get("photos") or []
-            thumb = photos[0]["link"].replace("{width}x{height}", "600x600") if photos and photos[0].get("link") else None
+            url = offer.get("url") or ""
+            if url.startswith("/"):
+                url = "https://www.olx.pl" + url
 
+            thumb = get_thumb(offer)
             embed = {
                 "title": title,
-                "url": offer.get("url") or "",
+                "url": url,
                 "color": 0x10B981 if (is_nearby or delivery) else 0xF59E0B,
                 "fields": [
                     {"name": "Cena", "value": f"**{price_label}**{neg_txt}", "inline": True},
@@ -172,14 +244,13 @@ def main():
 
     if first_run and sent_count == 0:
         if errors:
-            msg = f"⚠️ **Test (Chrome/TLS) — OLX dalej blokuje:** `{', '.join(errors)}` | Strona WWW: `{home_status}`"
+            msg = f"⚠️ **Błąd pobierania OLX:** `{'; '.join(errors)}`"
         else:
-            msg = "✅ **iStawka Snajper działa!** OLX przepuścił zapytanie — na razie brak nowych ofert w Twoich widełkach."
+            msg = f"✅ **iStawka Snajper działa!** Przeskanowano **{scanned_total}** ogłoszeń z OLX — na razie brak nowych okazji w Twoich widełkach."
         send_discord({"content": msg})
     elif errors:
-        print("Błędy OLX:", errors, "WWW:", home_status)
+        print("Błędy OLX:", errors)
 
 
 if __name__ == "__main__":
     main()
-    
