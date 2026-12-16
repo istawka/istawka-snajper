@@ -19,7 +19,7 @@ jobs:
           python-version: '3.11'
 
       - name: Instalacja requests
-        run: pip install requests
+        run: pip install curl_cffi requests
 
       - name: Skanowanie OLX
         env:
