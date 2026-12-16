@@ -3,6 +3,7 @@ import os
 import time
 from pathlib import Path
 import requests
+from curl_cffi import requests as cffi_requests
 
 WEBHOOK_URL = os.environ["DISCORD_WEBHOOK"].strip()
 SEEN_FILE = Path("seen.json")
@@ -36,12 +37,6 @@ NEARBY_CITIES = [
     "lesznowola", "góra kalwaria", "gora kalwaria", "legionowo",
 ]
 
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    "Accept": "application/json, text/plain, */*",
-    "Accept-Language": "pl-PL,pl;q=0.9",
-}
-
 
 def load_seen():
     if SEEN_FILE.exists():
@@ -69,12 +64,27 @@ def send_discord(payload):
 
 
 def main():
-    first_run = not SEEN_FILE.exists()
     seen_list = load_seen()
+    first_run = len(seen_list) == 0
     seen_set = set(seen_list)
     new_ids = []
     sent_count = 0
     errors = []
+
+    session = cffi_requests.Session(impersonate="chrome")
+    headers = {
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "pl-PL,pl;q=0.9,en;q=0.8",
+        "Referer": "https://www.olx.pl/",
+    }
+
+    home_status = "err"
+    try:
+        home_resp = session.get("https://www.olx.pl/elektronika/telefony/", timeout=20)
+        home_status = str(home_resp.status_code)
+        time.sleep(1.5)
+    except Exception as e:
+        home_status = str(e)[:40]
 
     for rule in SEARCHES:
         params = {
@@ -85,7 +95,12 @@ def main():
             "sort_by": "created_at:desc",
         }
         try:
-            resp = requests.get("https://www.olx.pl/api/v1/offers/", params=params, headers=HEADERS, timeout=20)
+            resp = session.get(
+                "https://www.olx.pl/api/v1/offers/",
+                params=params,
+                headers=headers,
+                timeout=20,
+            )
             if resp.status_code != 200:
                 errors.append(f"{rule['name']}: HTTP {resp.status_code}")
                 continue
@@ -157,13 +172,14 @@ def main():
 
     if first_run and sent_count == 0:
         if errors:
-            msg = f"⚠️ **Test bota — OLX zwrócił błąd:** `{', '.join(errors)}`"
+            msg = f"⚠️ **Test (Chrome/TLS) — OLX dalej blokuje:** `{', '.join(errors)}` | Strona WWW: `{home_status}`"
         else:
-            msg = "✅ **iStawka Snajper podłączony!** Pierwszy skan przeszedł czysto — na razie brak nowych ofert w Twoich widełkach."
+            msg = "✅ **iStawka Snajper działa!** OLX przepuścił zapytanie — na razie brak nowych ofert w Twoich widełkach."
         send_discord({"content": msg})
     elif errors:
-        print("Błędy OLX:", errors)
+        print("Błędy OLX:", errors, "WWW:", home_status)
 
 
 if __name__ == "__main__":
     main()
+    
