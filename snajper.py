@@ -10,13 +10,57 @@ from curl_cffi import requests as cffi_requests
 WEBHOOK_LOCAL = os.environ["DISCORD_WEBHOOK"].strip()
 WEBHOOK_DELIVERY = os.environ.get("DISCORD_WEBHOOK_DELIVERY", "").strip() or WEBHOOK_LOCAL
 SEEN_FILE = Path("seen.json")
+MAX_ALERTS_PER_RUN = 10
 
-# Twoje limity zakupu (tylko ogloszenia prywatne)
-SEARCHES = [
-    {"name": "iPhone 14", "query": "iphone 14", "must_have": "iphone 14", "exclude_title": ["pro", "plus", "max"], "min_price": 400, "max_price": 650},
-    {"name": "iPhone 14 Pro", "query": "iphone 14 pro", "must_have": "iphone 14 pro", "exclude_title": ["max"], "min_price": 600, "max_price": 1000},
-    {"name": "iPhone 15", "query": "iphone 15", "must_have": "iphone 15", "exclude_title": ["pro", "plus", "max"], "min_price": 700, "max_price": 1150},
+# Lekkie zapytania po generacji (8 requestow zamiast 27 -> brak banow od OLX)
+FETCH_QUERIES = [
+    "iphone 12",
+    "iphone 13",
+    "iphone 14",
+    "iphone 15",
+    "iphone 16",
+    "iphone 17",
+    "iphone air",
+    "iphone 18",
 ]
+
+# Widełki zakupu dla kazdego modelu (min_price, max_price w PLN)
+MODELS = {
+    # Seria 12
+    "iPhone 12": (250, 450),
+    "iPhone 12 mini": (250, 400),
+    "iPhone 12 Pro": (350, 550),
+    "iPhone 12 Pro Max": (400, 650),
+    # Seria 13
+    "iPhone 13": (350, 550),
+    "iPhone 13 mini": (350, 550),
+    "iPhone 13 Pro": (500, 800),
+    "iPhone 13 Pro Max": (550, 900),
+    # Seria 14
+    "iPhone 14": (400, 650),
+    "iPhone 14 Plus": (450, 750),
+    "iPhone 14 Pro": (600, 1000),
+    "iPhone 14 Pro Max": (700, 1150),
+    # Seria 15
+    "iPhone 15": (700, 1150),
+    "iPhone 15 Plus": (750, 1250),
+    "iPhone 15 Pro": (900, 1500),
+    "iPhone 15 Pro Max": (1000, 1700),
+    # Seria 16
+    "iPhone 16e": (750, 1200),
+    "iPhone 16": (1000, 1600),
+    "iPhone 16 Plus": (1050, 1700),
+    "iPhone 16 Pro": (1300, 2100),
+    "iPhone 16 Pro Max": (1500, 2400),
+    # Seria 17 / Air / 18
+    "iPhone 17e": (950, 1500),
+    "iPhone 17": (1400, 2200),
+    "iPhone Air": (1500, 2300),
+    "iPhone 17 Pro": (1800, 2800),
+    "iPhone 17 Pro Max": (2000, 3100),
+    "iPhone 18 Pro": (2200, 3400),
+    "iPhone 18 Pro Max": (2500, 3800),
+}
 
 TITLE_BLACKLIST = [
     "etui", "case", "szkło", "szklo", "folia", "pudełko", "pudelko",
@@ -55,7 +99,7 @@ def load_seen():
 
 
 def save_seen(seen_list):
-    SEEN_FILE.write_text(json.dumps(seen_list[-1500:]), encoding="utf-8")
+    SEEN_FILE.write_text(json.dumps(seen_list[-4000:]), encoding="utf-8")
 
 
 def clean_text(raw):
@@ -64,6 +108,33 @@ def clean_text(raw):
     text = html.unescape(str(raw))
     text = re.sub(r"<[^>]+>", " ", text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+def detect_model(title_l):
+    if "iphone" not in title_l:
+        return None
+
+    if re.search(r"iphone\s*(?:17\s*)?air\b", title_l):
+        return "iPhone Air"
+
+    m_e = re.search(r"iphone\s*(16|17)\s*e\b", title_l)
+    if m_e:
+        return f"iPhone {m_e.group(1)}e"
+
+    m_gen = re.search(r"iphone\s*(1[2-8])(?!\d)", title_l)
+    if not m_gen:
+        return None
+    gen = m_gen.group(1)
+
+    if re.search(r"(?:(?:1[2-8]|\b)pro\s*max\b|1[2-8]\s*pm\b)", title_l):
+        return f"iPhone {gen} Pro Max"
+    if re.search(r"(?:1[2-8]|\b)pro\b", title_l):
+        return f"iPhone {gen} Pro"
+    if re.search(r"(?:1[2-8]|\b)plus\b", title_l):
+        return f"iPhone {gen} Plus"
+    if re.search(r"(?:1[2-8]|\b)mini\b", title_l):
+        return f"iPhone {gen} mini"
+    return f"iPhone {gen}"
 
 
 def extract_specs(title, desc):
@@ -112,15 +183,15 @@ def parse_prerendered_ads(html_text):
     return (((state.get("listing") or {}).get("listing") or {}).get("ads")) or []
 
 
-def fetch_offers(session, rule):
+def fetch_offers(session, query):
     api_err = ""
     try:
         r = cffi_requests.get(
             "https://www.olx.pl/api/v1/offers/",
             params={
                 "offset": 0,
-                "limit": 40,
-                "query": rule["query"],
+                "limit": 50,
+                "query": query,
                 "sort_by": "created_at:desc",
             },
             headers={
@@ -136,7 +207,7 @@ def fetch_offers(session, rule):
     except Exception as e:
         api_err = f"API err: {str(e)[:40]}"
 
-    slug = rule["query"].strip().lower().replace(" ", "-")
+    slug = query.strip().lower().replace(" ", "-")
     web_url = f"https://www.olx.pl/elektronika/telefony/q-{slug}/?search%5Border%5D=created_at:desc"
     try:
         r2 = session.get(web_url, timeout=20)
@@ -144,10 +215,10 @@ def fetch_offers(session, rule):
             ads = parse_prerendered_ads(r2.text)
             if ads is not None:
                 return ads, None
-            return [], f"{rule['name']}: {api_err} | WWW 200 (brak JSON)"
-        return [], f"{rule['name']}: {api_err} | WWW {r2.status_code}"
+            return [], f"{query}: {api_err} | WWW 200 (brak JSON)"
+        return [], f"{query}: {api_err} | WWW {r2.status_code}"
     except Exception as e:
-        return [], f"{rule['name']}: {api_err} | WWW err: {str(e)[:40]}"
+        return [], f"{query}: {api_err} | WWW err: {str(e)[:40]}"
 
 
 def get_price(offer):
@@ -213,7 +284,6 @@ def send_discord(webhook_url, payload):
 
 def main():
     seen_list = load_seen()
-    first_run = len(seen_list) == 0
     seen_set = set(seen_list)
     new_ids = []
     sent_count = 0
@@ -221,9 +291,9 @@ def main():
 
     session = cffi_requests.Session(impersonate="chrome")
 
-    for rule in SEARCHES:
-        offers, err = fetch_offers(session, rule)
-        time.sleep(1.0)
+    for query in FETCH_QUERIES:
+        offers, err = fetch_offers(session, query)
+        time.sleep(1.2)
         if err:
             errors.append(err)
             continue
@@ -239,9 +309,8 @@ def main():
             desc_l = desc.lower()
             full_l = f"{title_l} {desc_l}"
 
-            if rule["must_have"] not in title_l:
-                continue
-            if any(w in title_l for w in rule["exclude_title"]):
+            model_name = detect_model(title_l)
+            if not model_name or model_name not in MODELS:
                 continue
 
             seen_set.add(oid)
@@ -254,8 +323,9 @@ def main():
             if any(w in desc_l for w in DESC_BLACKLIST):
                 continue
 
+            min_price, max_price = MODELS[model_name]
             price, price_label, negotiable = get_price(offer)
-            if price is None or not (rule["min_price"] <= price <= rule["max_price"]):
+            if price is None or not (min_price <= price <= max_price):
                 continue
 
             city = get_city(offer)
@@ -268,7 +338,7 @@ def main():
                 if any(p in full_l for p in PICKUP_ONLY_PHRASES):
                     continue
 
-            if first_run and sent_count >= 3:
+            if sent_count >= MAX_ALERTS_PER_RUN:
                 continue
 
             storage, battery = extract_specs(title, desc)
@@ -292,7 +362,7 @@ def main():
                     {"name": "Bateria / Pamięć", "value": f"🔋 {battery} • 💾 {storage}", "inline": True},
                     {"name": "Miasto / Opcja", "value": f"{city} • {badge}", "inline": False},
                 ],
-                "footer": {"text": f"iStawka Snajper • {rule['name']}"},
+                "footer": {"text": f"iStawka Snajper • {model_name}"},
             }
             if thumb:
                 embed["thumbnail"] = {"url": thumb}
