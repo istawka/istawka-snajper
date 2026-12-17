@@ -1,6 +1,7 @@
 import html
 import json
 import os
+import random
 import re
 import time
 from pathlib import Path
@@ -10,7 +11,11 @@ from curl_cffi import requests as cffi_requests
 WEBHOOK_LOCAL = os.environ["DISCORD_WEBHOOK"].strip()
 WEBHOOK_DELIVERY = os.environ.get("DISCORD_WEBHOOK_DELIVERY", "").strip() or WEBHOOK_LOCAL
 SEEN_FILE = Path("seen.json")
-MAX_ALERTS_PER_RUN = 10
+
+MAX_ALERTS_PER_SCAN = 10
+LOOP_DURATION_SECONDS = 810  # 13,5 minuty skanowania w jednej turze
+MIN_SLEEP = 60               # minimalna przerwa miedzy skanami (sekundy)
+MAX_SLEEP = 75               # maksymalna przerwa miedzy skanami (sekundy)
 
 FETCH_QUERIES = [
     "iphone 12",
@@ -307,18 +312,13 @@ def send_discord(webhook_url, payload):
     time.sleep(1.2)
 
 
-def main():
-    seen_list = load_seen()
-    seen_set = set(seen_list)
-    new_ids = []
+def scan_once(session, seen_set, new_ids):
     sent_count = 0
     errors = []
 
-    session = cffi_requests.Session(impersonate="chrome")
-
     for query in FETCH_QUERIES:
         offers, err = fetch_offers(session, query)
-        time.sleep(1.2)
+        time.sleep(1.0)
         if err:
             errors.append(err)
             continue
@@ -365,7 +365,7 @@ def main():
                 if any(p in full_l for p in PICKUP_ONLY_PHRASES):
                     continue
 
-            if sent_count >= MAX_ALERTS_PER_RUN:
+            if sent_count >= MAX_ALERTS_PER_SCAN:
                 continue
 
             storage, battery = extract_specs(title, desc)
@@ -402,11 +402,37 @@ def main():
             send_discord(target_webhook, payload)
             sent_count += 1
 
-    seen_list.extend(new_ids)
-    save_seen(seen_list)
+    return sent_count, errors
 
-    if errors:
-        print("Błędy OLX:", errors)
+
+def main():
+    seen_list = load_seen()
+    seen_set = set(seen_list)
+    new_ids = []
+    session = cffi_requests.Session(impersonate="chrome")
+
+    start_time = time.time()
+    iteration = 0
+
+    while True:
+        iteration += 1
+        sent, errors = scan_once(session, seen_set, new_ids)
+        print(f"[Skan #{iteration}] Wysłano alertów: {sent} | Błędy: {len(errors)}")
+        if errors:
+            print("Błędy OLX:", errors[:3])
+
+        if new_ids:
+            seen_list.extend(new_ids)
+            new_ids.clear()
+            save_seen(seen_list)
+
+        elapsed = time.time() - start_time
+        sleep_time = random.randint(MIN_SLEEP, MAX_SLEEP)
+        if elapsed + sleep_time >= LOOP_DURATION_SECONDS:
+            print(f"Koniec tury po {int(elapsed)}s ({iteration} skanów).")
+            break
+
+        time.sleep(sleep_time)
 
 
 if __name__ == "__main__":
