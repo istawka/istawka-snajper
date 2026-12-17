@@ -18,12 +18,13 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Instalacja requests
+      - name: Instalacja zaleznosci
         run: pip install curl_cffi requests
 
       - name: Skanowanie OLX
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          DISCORD_WEBHOOK_DELIVERY: ${{ secrets.DISCORD_WEBHOOK_DELIVERY }}
         run: python snajper.py
 
       - name: Zapisanie sprawdzonych ogloszen
