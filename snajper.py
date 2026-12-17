@@ -12,7 +12,6 @@ WEBHOOK_DELIVERY = os.environ.get("DISCORD_WEBHOOK_DELIVERY", "").strip() or WEB
 SEEN_FILE = Path("seen.json")
 MAX_ALERTS_PER_RUN = 10
 
-# Lekkie zapytania po generacji (8 requestow zamiast 27 -> brak banow od OLX)
 FETCH_QUERIES = [
     "iphone 12",
     "iphone 13",
@@ -24,7 +23,6 @@ FETCH_QUERIES = [
     "iphone 18",
 ]
 
-# Widełki zakupu dla kazdego modelu (min_price, max_price w PLN)
 MODELS = {
     # Seria 12
     "iPhone 12": (250, 450),
@@ -68,6 +66,7 @@ TITLE_BLACKLIST = [
     "wyświetlacz", "wyswietlacz", "bateria", "uszkodzon", "zbity", "zbita",
     "pęknięt", "pekniet", "rozbit", "blokad", "icloud", "części", "czesci",
     "skup", "kupię", "kupie", "zamian", "raty", "lombard", "zamiennik",
+    "replika", "podrób", "podrob",
 ]
 
 DESC_BLACKLIST = [
@@ -77,7 +76,14 @@ DESC_BLACKLIST = [
     "pęknięty ekran", "pekniety ekran", "rozbity ekran", "zbita szybka",
     "pęknięta szybka", "zbite plecki", "pęknięte plecki", "lombard",
     "blokada ratalna", "nie czyta karty", "simlock", "zielona linia",
-    "plama na ekranie", "wypalony ekran",
+    "zielona plamka", "plama na ekranie", "plamka na ekranie", "czarna plama",
+    "wypalony ekran", "rozlany ekran", "ekran rozlany", "pasek na ekranie",
+    "paski na ekranie", "linia na ekranie", "linie na ekranie",
+    "wygięta obudowa", "wygieta obudowa", "wygięty", "wygiety",
+    "tryb odzyskiwania", "recovery mode", "pod naprawę", "pod naprawe",
+    "do naprawy", "jako uszkodzony", "jako uszkodzone", "stan uszkodzony",
+    "uszkodzona płyta", "uszkodzona plyta", "nie działa dotyk", "nie dziala dotyk",
+    "brak zasięgu", "brak zasiegu", "nie ładuje", "nie laduje",
 ]
 
 PICKUP_ONLY_PHRASES = [
@@ -108,6 +114,25 @@ def clean_text(raw):
     text = html.unescape(str(raw))
     text = re.sub(r"<[^>]+>", " ", text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+def is_damaged_param(offer):
+    for p in offer.get("params") or []:
+        if not isinstance(p, dict):
+            continue
+        key = str(p.get("key") or "").lower()
+        name = str(p.get("name") or "").lower()
+        if key in ("state", "stan") or "stan" in name:
+            val = p.get("value")
+            parts = [str(p.get("normalizedValue") or "")]
+            if isinstance(val, dict):
+                parts.extend([str(val.get("key") or ""), str(val.get("label") or "")])
+            else:
+                parts.append(str(val or ""))
+            joined = " ".join(parts).lower()
+            if "damaged" in joined or "uszkodzon" in joined:
+                return True
+    return False
 
 
 def detect_model(title_l):
@@ -317,6 +342,8 @@ def main():
             new_ids.append(oid)
 
             if offer.get("business") or offer.get("isBusiness"):
+                continue
+            if is_damaged_param(offer):
                 continue
             if any(w in title_l for w in TITLE_BLACKLIST):
                 continue
