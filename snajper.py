@@ -21,7 +21,6 @@ MIN_SLEEP = 12                   # skan co 12-18 sekund
 MAX_SLEEP = 18
 SESSION_REFRESH_SECONDS = 900    # odswiezenie sesji co 15 min
 
-# Jedno zapytanie zamiast 8: kazdy akceptowany tytul i tak zawiera "iphone"
 SEARCH_QUERY = "iphone"
 
 MODELS = {
@@ -91,4 +90,36 @@ DESC_BLACKLIST = [
     "wygiety", "wygieta", "pogiet",
     "na czesci", "dawca", "pod naprawe", "do naprawy", "do serwisu",
     "nie wlacza", "nie uruchamia", "martwy", "zalany", "po zalaniu",
-    "nie dziala", "przestal dzialac", "nie reaguje
+    "nie dziala", "przestal dzialac", "nie reaguje", "nie laduje",
+    "nie czyta karty", "nie czyta sim", "brak zasiegu", "nie lapie zasiegu",
+    "brak sieci", "trzeszczy", "nie ostrzy", "drga aparat", "szkielko aparatu",
+    "brak face id", "bez face id", "face id nie", "faceid nie",
+    "brak true tone", "bez true tone", "true tone nie",
+    "nieznana czesc", "nieoryginaln", "zamiennik", "ekran lcd",
+    "komunikat serwis", "bateria serwis", "stan baterii serwis",
+    "bateria do wymiany", "do wymiany bateria", "wymaga wymiany",
+    "tryb odzyskiwania", "recovery mode", "nie sprawdzany", "niesprawdzony",
+    "icloud", "zablokowan", "bypass", "mdm", "simlock", "blokada ratalna",
+    "blokada operatora", "niesplacon", "czarna lista", "lombard",
+    "podrobk", "replik", "klon", "atrapa", "samo pudelko", "puste pudelko",
+]
+
+SCAM_PHRASES = [
+    "nie realizujemy wysylek",
+    "nie korzystamy z przesylek",
+    "nie wysylamy przez olx",
+    "do celow reklamowych",
+    "celach reklamowych",
+    "link do naszej strony",
+    "link w nazwie",
+    "link w profilu",
+    "link w opisie",
+    "whatsapp",
+    "telegram",
+    "przedplata",
+    "zaliczka",
+    "przelew z gory",
+]
+
+PRIVATE_SHOP_TRAPS = [
+    "wystawiam faktur", "wystawiamy faktur", "faktura vat
