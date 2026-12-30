@@ -2,7 +2,7 @@ name: iStawka Snajper
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '12,42 * * * *'
   workflow_dispatch:
 
 concurrency:
@@ -15,7 +15,7 @@ permissions:
 jobs:
   run-snajper:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 42
     steps:
       - uses: actions/checkout@v4
 
@@ -30,7 +30,7 @@ jobs:
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
           DISCORD_WEBHOOK_DELIVERY: ${{ secrets.DISCORD_WEBHOOK_DELIVERY }}
-        run: python snajper.py
+        run: python -u snajper.py
 
       - name: Zapisanie sprawdzonych ogloszen
         if: always()
@@ -39,5 +39,11 @@ jobs:
             git config user.name "iStawka Bot"
             git config user.email "bot@istawka.local"
             git add seen.json
-            git diff --staged --quiet || (git commit -m "Aktualizacja seen.json" && git pull --rebase && git push)
+            if ! git diff --staged --quiet; then
+              git commit -m "Aktualizacja seen.json"
+              for i in 1 2 3; do
+                git pull --rebase && git push && break
+                sleep 3
+              done
+            fi
           fi
