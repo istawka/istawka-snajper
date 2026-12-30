@@ -28,8 +28,9 @@ jobs:
 
       - name: Skanowanie Vinted (petla 24/7)
         env:
-          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-          DISCORD_WEBHOOK_DELIVERY: ${{ secrets.DISCORD_WEBHOOK_DELIVERY }}
+               env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_VINTED }}
+          DISCORD_WEBHOOK_DELIVERY: ${{ secrets.DISCORD_WEBHOOK_VINTED_DELIVERY }}
         run: python -u vinted_bot.py
 
       - name: Zapisanie sprawdzonych ogloszen
