@@ -30,7 +30,7 @@ jobs:
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
           DISCORD_WEBHOOK_DELIVERY: ${{ secrets.DISCORD_WEBHOOK_DELIVERY }}
-        run: python vinted_bot.py
+        run: run: python -u vinted_bot.py
 
       - name: Zapisanie sprawdzonych ogloszen
         if: always()
